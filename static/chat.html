@@ -1,41 +1,103 @@
 <!doctype html>
-<html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Example Corp HR assistant</title>
+</head>
 <body>
-  <h1>Example Store assistant</h1>
-  <input id="message" size="60" placeholder="Ask a question">
-  <button onclick="send()">Send</button>
-  <pre id="output"></pre>
+  <h1>Example Corp HR assistant</h1>
+  <form id="chat">
+    <label for="message">Message</label>
+    <input id="message" size="60" required>
+    <button id="send">Send</button>
+  </form>
+  <pre id="output" aria-live="polite"></pre>
+  <div id="approval" hidden>
+    <button id="approve">Approve</button>
+    <button id="reject">Reject</button>
+  </div>
 
   <script>
     const threadId = crypto.randomUUID();
+    const chat = document.getElementById("chat");
+    const input = document.getElementById("message");
+    const output = document.getElementById("output");
+    const send = document.getElementById("send");
+    const approval = document.getElementById("approval");
+    const approve = document.getElementById("approve");
+    const reject = document.getElementById("reject");
+    let pending = false;
 
-    function send() {
-      const message = document.getElementById("message").value;
-      const output = document.getElementById("output");
+    function showApproval({action_requests: actions}) {
+      pending = true;
+      approval.hidden = false;
+      send.disabled = true;
+      for (const action of actions) {
+        output.textContent += "\n[waiting for approval: " + action.name + " " + JSON.stringify(action.args) + "]\n";
+      }
+    }
+
+    chat.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (send.disabled) return;
+      const message = input.value.trim();
+      if (!message) return;
+      send.disabled = true;
+      input.value = "";
       output.textContent += "\nYou: " + message + "\nAgent: ";
 
-      const url = "/chat/stream?thread_id=" + threadId + "&message=" + encodeURIComponent(message);
-      const source = new EventSource(url);
-
+      const params = new URLSearchParams({thread_id: threadId, message});
+      const source = new EventSource("/chat/stream?" + params);
       source.onmessage = (event) => {
         output.textContent += JSON.parse(event.data);
       };
       source.addEventListener("tool", (event) => {
         output.textContent += "\n[tool: " + JSON.parse(event.data) + "]\n";
       });
-      source.addEventListener("approval", (event) => {
-        const actions = JSON.parse(event.data).action_requests;
-        for (const action of actions) {
-          output.textContent += "\n[waiting for approval: " + action.name + " " + JSON.stringify(action.args) + "]\n";
-        }
-      });
+      source.addEventListener("approval", (event) => showApproval(JSON.parse(event.data)));
       source.addEventListener("blocked", (event) => {
         output.textContent += "\n[blocked: " + JSON.parse(event.data) + "]\n";
       });
       source.addEventListener("end", () => {
         source.close();
+        send.disabled = pending;
       });
+      source.onerror = () => {
+        source.close();
+        output.textContent += "\n[Chat connection closed unexpectedly.]\n";
+        send.disabled = pending;
+      };
+    });
+
+    async function decide(decision) {
+      approve.disabled = reject.disabled = true;
+      try {
+        const response = await fetch("/threads/" + threadId + "/approval", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({decision}),
+        });
+        if (!response.ok) {
+          output.textContent += "\n[Could not record the decision. HTTP " + response.status + "]\n";
+          if (response.status !== 409) return;
+        }
+        pending = false;
+        approval.hidden = true;
+        send.disabled = false;
+        if (response.ok) {
+          const result = await response.json();
+          if (result.status === "pending_approval") showApproval(result.approval);
+          else output.textContent += "\nAgent: " + result.answer + "\n";
+        }
+      } catch {
+        output.textContent += "\n[Could not connect to the approval API.]\n";
+      } finally {
+        approve.disabled = reject.disabled = false;
+      }
     }
+
+    approve.addEventListener("click", () => decide("approve"));
+    reject.addEventListener("click", () => decide("reject"));
   </script>
 </body>
 </html>

@@ -103,8 +103,12 @@ async def decide(thread_id: str, body: ApprovalRequest) -> ChatResponse:
     state = await app.state.agent.aget_state(config_for(thread_id))
     if not state.interrupts:
         raise HTTPException(status_code=409, detail="Nothing is waiting for approval in this thread")
+    approval = state.interrupts[0].value
+    if any(body.decision not in review["allowed_decisions"] for review in approval["review_configs"]):
+        raise HTTPException(status_code=422, detail="That decision is unavailable for this action.")
+
     decisions = []
-    for action in state.interrupts[0].value["action_requests"]:   # one decision per paused tool call
+    for action in approval["action_requests"]:
         if body.decision == "edit":
             args = {**action["args"], **(body.args or {})}
             decisions.append({"type": "edit", "edited_action": {"name": action["name"], "args": args}})

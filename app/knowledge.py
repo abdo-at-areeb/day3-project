@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 from langchain.embeddings import init_embeddings
 from langchain_chroma import Chroma
@@ -7,7 +8,9 @@ from langchain_text_splitters import MarkdownHeaderTextSplitter
 
 from app.settings import settings
 
-POLICY_DIR = Path("data/policies")
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+POLICY_DIR = PROJECT_DIR / "data" / "policies"
+_store_lock = Lock()
 
 
 def load_chunks() -> list:
@@ -15,17 +18,28 @@ def load_chunks() -> list:
     chunks = []
     for path in sorted(POLICY_DIR.glob("*.md")):
         for chunk in splitter.split_text(path.read_text(encoding="utf-8")):
+            # Context keeps generic wording such as "requests must be submitted"
+            # searchable by policy and section.
+            headings = [chunk.metadata[key] for key in ("policy", "section") if key in chunk.metadata]
+            if headings:
+                chunk.page_content = " / ".join(headings) + "\n" + chunk.page_content
             chunk.metadata["source"] = path.name
             chunks.append(chunk)
     return chunks
 
 
-@lru_cache
 def get_store() -> Chroma:
+    # Parallel first tool calls must wait for the same Chroma client to finish opening.
+    with _store_lock:
+        return _load_store()
+
+
+@lru_cache(maxsize=1)
+def _load_store() -> Chroma:
     store = Chroma(
-        collection_name="policies",
+        collection_name="hr_policies",
         embedding_function=init_embeddings(settings.embedding_model),
-        persist_directory="chroma_db",
+        persist_directory=str(PROJECT_DIR / "chroma_db"),
         collection_metadata={"hnsw:space": "cosine"},
     )
     if not store.get(limit=1)["ids"]:
