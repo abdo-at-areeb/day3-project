@@ -113,9 +113,9 @@ class ExpenseApprovalTest(unittest.TestCase):
         self.assertEqual(result["status"], "pending_approval")
         self.assertEqual(tools._filed_expenses, {})
         url = f"/threads/{result['thread_id']}/approval"
-        self.assertEqual(client.post(url, json={"decision": "approve"}).status_code, 200)
+        self.assertEqual(client.post(url, json={"approver_id": "E200", "decision": "approve"}).status_code, 200)
         self.assertEqual(self.tool_result(client, result["thread_id"])["status"], "filed")
-        self.assertEqual(client.post(url, json={"decision": "approve"}).status_code, 409)
+        self.assertEqual(client.post(url, json={"approver_id": "E200", "decision": "approve"}).status_code, 409)
         self.assertEqual(len(tools._filed_expenses), 1)
 
     def test_slow_approval_does_not_make_the_claim_late(self):
@@ -123,21 +123,21 @@ class ExpenseApprovalTest(unittest.TestCase):
         self.assertEqual(result["status"], "pending_approval")
         later = tools.cairo_today() + timedelta(days=5)
         self.enterContext(patch.object(tools, "cairo_today", return_value=later))
-        client.post(f"/threads/{result['thread_id']}/approval", json={"decision": "approve"})
+        client.post(f"/threads/{result['thread_id']}/approval", json={"approver_id": "E200", "decision": "approve"})
         self.assertEqual(self.tool_result(client, result["thread_id"])["status"], "filed")
 
     def test_reject_is_honored_even_after_days_pass(self):
         client, result = self.submit(expense_message(days_ago=30, amount_egp=2500))
         later = tools.cairo_today() + timedelta(days=5)
         self.enterContext(patch.object(tools, "cairo_today", return_value=later))
-        response = client.post(f"/threads/{result['thread_id']}/approval", json={"decision": "reject"})
+        response = client.post(f"/threads/{result['thread_id']}/approval", json={"approver_id": "E200", "decision": "reject"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(tools._filed_expenses, {})
 
     def test_edited_claim_is_checked_again(self):
         client, result = self.submit(expense_message(amount_egp=5000, category="client_meal", attendees=10))
         response = client.post(
-            f"/threads/{result['thread_id']}/approval", json={"decision": "edit", "args": {"attendees": 2}}
+            f"/threads/{result['thread_id']}/approval", json={"approver_id": "E200", "decision": "edit", "args": {"attendees": 2}}
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(tools._filed_expenses, {})

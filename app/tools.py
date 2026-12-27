@@ -35,6 +35,11 @@ def _employees() -> dict[str, dict]:
     return json.loads(EMPLOYEES_FILE.read_text(encoding="utf-8"))
 
 
+def is_manager_of(approver_id: str, employee_id: object) -> bool:
+    employee = _employees().get(str(employee_id).strip().upper())
+    return employee is not None and employee["manager"] == approver_id.strip().upper()
+
+
 def cairo_today() -> date:
     return datetime.now(CAIRO).date()
 

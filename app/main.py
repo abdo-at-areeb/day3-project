@@ -10,6 +10,7 @@ from langgraph.types import Command
 
 from app.agent import build_agent
 from app.schemas import ApprovalRequest, ChatRequest, ChatResponse
+from app.tools import is_manager_of
 
 
 @asynccontextmanager
@@ -104,8 +105,14 @@ async def decide(thread_id: str, body: ApprovalRequest) -> ChatResponse:
     if not state.interrupts:
         raise HTTPException(status_code=409, detail="Nothing is waiting for approval in this thread")
     approval = state.interrupts[0].value
+    # One decision covers every waiting action, so the approver must manage every employee in it.
+    # approver_id is what the caller claims: a real deployment must take it from the login.
+    if not all(is_manager_of(body.approver_id, a["args"].get("employee_id")) for a in approval["action_requests"]):
+        raise HTTPException(status_code=403, detail="Only the employee's own manager can decide this request.")
     if any(body.decision not in review["allowed_decisions"] for review in approval["review_configs"]):
         raise HTTPException(status_code=422, detail="That decision is unavailable for this action.")
+    if body.decision == "edit" and "employee_id" in (body.args or {}):
+        raise HTTPException(status_code=422, detail="An edit cannot change the employee.")
 
     decisions = []
     for action in approval["action_requests"]:

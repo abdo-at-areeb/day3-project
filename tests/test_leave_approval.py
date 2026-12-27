@@ -72,10 +72,10 @@ class LeaveApprovalTest(unittest.TestCase):
         self.assertEqual(result["status"], "pending_approval")
         self.assertEqual(tools._filed_leave, {})
         url = f"/threads/{result['thread_id']}/approval"
-        self.assertEqual(client.post(url, json={"decision": "edit"}).status_code, 422)
-        self.assertEqual(client.post(url, json={"decision": "approve"}).status_code, 200)
+        self.assertEqual(client.post(url, json={"approver_id": "E201", "decision": "edit"}).status_code, 422)
+        self.assertEqual(client.post(url, json={"approver_id": "E201", "decision": "approve"}).status_code, 200)
         self.assertEqual(self.tool_result(client, result["thread_id"])["remaining_days"], 19)
-        self.assertEqual(client.post(url, json={"decision": "approve"}).status_code, 409)
+        self.assertEqual(client.post(url, json={"approver_id": "E201", "decision": "approve"}).status_code, 409)
         self.assertEqual(len(tools._filed_leave), 1)
 
     def test_reject_is_honored_after_balance_changes(self):
@@ -83,7 +83,7 @@ class LeaveApprovalTest(unittest.TestCase):
         result = self.submit(client)
         self.assertEqual(result["status"], "pending_approval")
         tools._days_used["E102"] = 25  # Another request used the remaining balance.
-        response = client.post(f"/threads/{result['thread_id']}/approval", json={"decision": "reject"})
+        response = client.post(f"/threads/{result['thread_id']}/approval", json={"approver_id": "E201", "decision": "reject"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(tools._filed_leave, {})
         thread = client.get(f"/threads/{result['thread_id']}").json()
