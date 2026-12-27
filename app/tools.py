@@ -4,6 +4,7 @@ from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -16,12 +17,16 @@ from app.settings import settings
 EMPLOYEES_FILE = Path(__file__).resolve().parents[1] / "data" / "employees.json"
 APPROVAL_THRESHOLD_DAYS = 5
 MINIMUM_NOTICE_DAYS = 7
+EXPENSE_APPROVAL_LIMIT_EGP = 2000
+MEAL_LIMIT_PER_PERSON_EGP = 800
+CLAIM_WINDOW_DAYS = 30
 CAIRO = ZoneInfo("Africa/Cairo")
 logger = logging.getLogger(__name__)
 
 # The workshop ledger is shared by threads in this process and resets on restart.
 _filed_leave: dict[tuple[str, str], dict] = {}
 _days_used: dict[str, int] = {}
+_filed_expenses: dict[tuple[str, str], dict] = {}
 _ledger_lock = Lock()
 
 
@@ -165,6 +170,117 @@ def submit_leave(employee_id: str, start_date: date, working_days: int, runtime:
 submit_leave.handle_validation_error = json.dumps(_refusal(
     "invalid_input", "Provide an employee ID, a YYYY-MM-DD start date, and a positive whole number of working days."
 ))
+
+
+class ExpenseClaim(BaseModel):
+    employee_id: str
+    amount_egp: float = Field(gt=0, allow_inf_nan=False, description="Total amount in EGP, as a plain number")
+    category: Literal["travel", "client_meal", "training", "other"] = Field(
+        description="Use 'other' for anything that is not travel, a client meal or training"
+    )
+    description: str
+    expense_date: date = Field(description="The day the money was spent, as YYYY-MM-DD")
+    has_receipt: bool = Field(description="True only if the employee says they have the receipt")
+    attendees: int | None = Field(default=None, gt=0, description="Number of people at a client meal")
+
+    @field_validator("employee_id")
+    @classmethod
+    def normalize_employee_id(cls, value: str) -> str:
+        return value.strip().upper()
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def normalize_category(cls, value):
+        return value.strip().lower().replace(" ", "_") if isinstance(value, str) else value
+
+
+def _expense_refusal(claim: ExpenseClaim, today: date) -> dict | None:
+    if claim.employee_id not in _employees():
+        return _refusal("employee_not_found", "No employee has that ID.")
+    if claim.category == "other":
+        return _refusal("not_covered", "Only travel, client meals and training are covered.")
+    if claim.expense_date > today:
+        return _refusal("future_date", "The expense date is in the future.")
+    if (today - claim.expense_date).days > CLAIM_WINDOW_DAYS:
+        return _refusal("too_late", "Claims must be submitted within 30 days.")
+    if not claim.has_receipt:
+        return _refusal("missing_receipt", "Claims need a receipt.")
+    if claim.category == "client_meal":
+        if claim.attendees is None:
+            return _refusal("missing_attendees", "Provide the number of people at the client meal.")
+        if claim.amount_egp > MEAL_LIMIT_PER_PERSON_EGP * claim.attendees:
+            return _refusal("over_meal_limit", "Client meals are covered up to 800 EGP per person.")
+    return None
+
+
+def _claim_date(snapshot: dict | None) -> date:
+    # The day the employee asked, so a slow approval cannot make a claim late.
+    return date.fromisoformat(snapshot["date"]) if snapshot else cairo_today()
+
+
+def expense_requires_approval(args: dict, snapshot: dict | None) -> bool:
+    try:
+        claim = ExpenseClaim.model_validate(args)
+    except ValidationError:
+        return False  # The tool will return an input error without filing.
+    if claim.amount_egp <= EXPENSE_APPROVAL_LIMIT_EGP:
+        return False
+    if snapshot is None:
+        return True  # Without a fixed date the answer could change on resume: ask a person.
+    return _expense_refusal(claim, _claim_date(snapshot)) is None
+
+
+@tool(args_schema=ExpenseClaim)
+def submit_expense(
+    employee_id: str,
+    amount_egp: float,
+    category: str,
+    description: str,
+    expense_date: date,
+    has_receipt: bool,
+    runtime: ToolRuntime,
+    attendees: int | None = None,
+) -> str:
+    """Submit an expense claim. NEEDS APPROVAL above 2,000 EGP.
+    Covers travel, client meals and training, with a receipt, within 30 days.
+    Client meals also need the number of attendees and are limited to 800 EGP per person."""
+    claim = ExpenseClaim(
+        employee_id=employee_id,
+        amount_egp=amount_egp,
+        category=category,
+        description=description,
+        expense_date=expense_date,
+        has_receipt=has_receipt,
+        attendees=attendees,
+    )
+    if not runtime.tool_call_id:
+        return json.dumps(_refusal("missing_tool_call_id", "The claim could not be tracked."))
+    call_key = (runtime.config.get("configurable", {}).get("thread_id", ""), runtime.tool_call_id)
+    details = claim.model_dump(mode="json")
+    with _ledger_lock:
+        previous = _filed_expenses.get(call_key)
+        if previous is not None:
+            if any(previous[key] != value for key, value in details.items()):
+                return json.dumps(_refusal("tool_call_conflict", "This tool call already filed a different claim."))
+            return json.dumps(previous)
+
+        refusal = _expense_refusal(claim, _claim_date(runtime.state.get("leave_review")))
+        if refusal:
+            return json.dumps(refusal)
+        filed = {"status": "filed", "request_id": str(uuid4()), **details}
+        _filed_expenses[call_key] = filed
+        return json.dumps(filed)
+
+
+def _expense_input_error(error: ValidationError) -> str:
+    # Name the fields, so the model corrects them instead of asking for everything again
+    fields = sorted({str(problem["loc"][0]) for problem in error.errors() if problem["loc"]})
+    return json.dumps(_refusal(
+        "invalid_input", f"Missing or invalid: {', '.join(fields)}. Nothing was filed.", fields=fields
+    ))
+
+
+submit_expense.handle_validation_error = _expense_input_error
 
 
 @tool
