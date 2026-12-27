@@ -69,6 +69,14 @@ class LeaveRequest(BaseModel):
     def normalize_employee_id(cls, value: str) -> str:
         return value.strip().upper()
 
+    @field_validator("working_days", mode="before")
+    @classmethod
+    def read_quoted_number(cls, value):
+        # Small models often send "3" instead of 3. Anything but a whole number stays invalid.
+        if isinstance(value, str) and value.strip().isdecimal():
+            return int(value)
+        return value
+
     @field_validator("start_date", mode="before")
     @classmethod
     def require_iso_date(cls, value) -> date:
