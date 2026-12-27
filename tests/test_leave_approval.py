@@ -17,7 +17,7 @@ class LeaveTestModel(FakeMessagesListChatModel):
         return self
 
 
-def request_message(employee_id: str, days: int, notice: int) -> AIMessage:
+def request_message(employee_id: str, days: object, notice: int) -> AIMessage:
     return AIMessage(content="", tool_calls=[{
         "name": "submit_leave",
         "id": f"leave-{uuid4()}",
@@ -59,6 +59,36 @@ class LeaveApprovalTest(unittest.TestCase):
         self.assertEqual(filed["status"], "filed")
         self.assertEqual(filed["remaining_days"], 7)
 
+    def test_quoted_working_days_are_read_as_a_number(self):
+        # Small models often send "3" instead of 3
+        client = self.client(request_message("E100", "3", 10), AIMessage(content="Done"))
+        result = self.submit(client)
+        self.assertEqual(result["status"], "done")
+        filed = self.tool_result(client, result["thread_id"])
+        self.assertEqual(filed["status"], "filed")
+        self.assertEqual(filed["working_days"], 3)
+        self.assertEqual(filed["remaining_days"], 9)
+
+    def test_quoted_large_request_still_needs_approval(self):
+        client = self.client(request_message("E102", "8", 10), AIMessage(content="Done"))
+        result = self.submit(client)
+        self.assertEqual(result["status"], "pending_approval")
+        self.assertEqual(tools._filed_leave, {})
+        url = f"/threads/{result['thread_id']}/approval"
+        self.assertEqual(client.post(url, json={"approver_id": "E201", "decision": "approve"}).status_code, 200)
+        self.assertEqual(self.tool_result(client, result["thread_id"])["remaining_days"], 19)
+
+    def test_unclear_working_days_are_refused(self):
+        values = ["three", "2.5", "-3", "0", "", 2.5, True, None]
+        turns = [turn for value in values for turn in (request_message("E100", value, 10), AIMessage(content="Refused"))]
+        client = self.client(*turns)
+        for value in values:
+            with self.subTest(value=value):
+                result = self.submit(client)
+                self.assertEqual(result["status"], "done")
+                self.assertEqual(self.tool_result(client, result["thread_id"])["reason"], "invalid_input")
+        self.assertEqual(tools._filed_leave, {})
+
     def test_invalid_large_request_is_refused_without_approval(self):
         client = self.client(request_message("E102", 8, 1), AIMessage(content="Refused"))
         result = self.submit(client)
@@ -72,10 +102,10 @@ class LeaveApprovalTest(unittest.TestCase):
         self.assertEqual(result["status"], "pending_approval")
         self.assertEqual(tools._filed_leave, {})
         url = f"/threads/{result['thread_id']}/approval"
-        self.assertEqual(client.post(url, json={"decision": "edit"}).status_code, 422)
-        self.assertEqual(client.post(url, json={"decision": "approve"}).status_code, 200)
+        self.assertEqual(client.post(url, json={"approver_id": "E201", "decision": "edit"}).status_code, 422)
+        self.assertEqual(client.post(url, json={"approver_id": "E201", "decision": "approve"}).status_code, 200)
         self.assertEqual(self.tool_result(client, result["thread_id"])["remaining_days"], 19)
-        self.assertEqual(client.post(url, json={"decision": "approve"}).status_code, 409)
+        self.assertEqual(client.post(url, json={"approver_id": "E201", "decision": "approve"}).status_code, 409)
         self.assertEqual(len(tools._filed_leave), 1)
 
     def test_reject_is_honored_after_balance_changes(self):
@@ -83,7 +113,7 @@ class LeaveApprovalTest(unittest.TestCase):
         result = self.submit(client)
         self.assertEqual(result["status"], "pending_approval")
         tools._days_used["E102"] = 25  # Another request used the remaining balance.
-        response = client.post(f"/threads/{result['thread_id']}/approval", json={"decision": "reject"})
+        response = client.post(f"/threads/{result['thread_id']}/approval", json={"approver_id": "E201", "decision": "reject"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(tools._filed_leave, {})
         thread = client.get(f"/threads/{result['thread_id']}").json()

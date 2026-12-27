@@ -17,6 +17,7 @@ class ChatResponse(BaseModel):
 
 
 class ApprovalRequest(BaseModel):
+    approver_id: str               # who is deciding: must be the employee's own manager
     decision: Literal["approve", "edit", "reject"]
     args: dict | None = None       # the corrected arguments, for "edit"
     message: str | None = None     # the reason, for "reject"

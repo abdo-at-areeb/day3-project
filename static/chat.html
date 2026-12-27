@@ -13,6 +13,8 @@
   </form>
   <pre id="output" aria-live="polite"></pre>
   <div id="approval" hidden>
+    <label for="approver">Approver ID</label>
+    <input id="approver" size="8">
     <button id="approve">Approve</button>
     <button id="reject">Reject</button>
   </div>
@@ -24,6 +26,7 @@
     const output = document.getElementById("output");
     const send = document.getElementById("send");
     const approval = document.getElementById("approval");
+    const approver = document.getElementById("approver");
     const approve = document.getElementById("approve");
     const reject = document.getElementById("reject");
     let pending = false;
@@ -70,15 +73,22 @@
     });
 
     async function decide(decision) {
+      const approver_id = approver.value.trim();
+      if (!approver_id) {
+        approver.focus();
+        return;
+      }
       approve.disabled = reject.disabled = true;
       try {
         const response = await fetch("/threads/" + threadId + "/approval", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({decision}),
+          body: JSON.stringify({decision, approver_id}),
         });
         if (!response.ok) {
-          output.textContent += "\n[Could not record the decision. HTTP " + response.status + "]\n";
+          const {detail} = await response.json().catch(() => ({}));
+          const reason = typeof detail === "string" ? detail : "HTTP " + response.status;
+          output.textContent += "\n[Could not record the decision: " + reason + "]\n";
           if (response.status !== 409) return;
         }
         pending = false;
