@@ -2,83 +2,237 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Example Corp HR assistant</title>
-</head>
-<body>
-  <h1>Example Corp HR assistant</h1>
-  <form id="chat">
-    <label for="message">Message</label>
-    <input id="message" size="60" required>
-    <button id="send">Send</button>
-  </form>
-  <pre id="output" aria-live="polite"></pre>
-  <div id="approval" hidden>
-    <label for="approver">Approver ID</label>
-    <input id="approver" size="8">
-    <button id="approve">Approve</button>
-    <button id="reject">Reject</button>
-  </div>
-
-  <script>
-    const threadId = crypto.randomUUID();
-    const chat = document.getElementById("chat");
-    const input = document.getElementById("message");
-    const output = document.getElementById("output");
-    const send = document.getElementById("send");
-    const approval = document.getElementById("approval");
-    const approver = document.getElementById("approver");
-    const approve = document.getElementById("approve");
-    const reject = document.getElementById("reject");
-    let pending = false;
-
-    function showApproval({action_requests: actions}) {
-      pending = true;
-      approval.hidden = false;
-      send.disabled = true;
-      for (const action of actions) {
-        output.textContent += "\n[waiting for approval: " + action.name + " " + JSON.stringify(action.args) + "]\n";
+  <style>
+    :root {
+      color-scheme: light dark;
+      --page: #f3f5f4; --surface: #ffffff; --text: #1c2523; --muted: #5d6b67; --line: #d5dcda;
+      --accent: #0f665a; --on-accent: #ffffff; --wait: #fff6df; --wait-line: #d9a93a; --bad: #a52a2a;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --page: #141a18; --surface: #1e2624; --text: #e6ecea; --muted: #9daba7; --line: #35403d;
+        --accent: #6cc7b7; --on-accent: #0d1f1b; --wait: #2e2816; --wait-line: #a8842f; --bad: #f09a9a;
       }
     }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column;
+      background: var(--page); color: var(--text); font: 16px/1.5 system-ui, sans-serif;
+    }
+    header, main, footer { width: 100%; max-width: 760px; margin: 0 auto; padding: 12px 16px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    h1 { font-size: 1.15rem; margin: 0; }
+    main { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
 
-    chat.addEventListener("submit", (event) => {
-      event.preventDefault();
-      if (send.disabled) return;
-      const message = input.value.trim();
-      if (!message) return;
-      send.disabled = true;
-      input.value = "";
-      output.textContent += "\nYou: " + message + "\nAgent: ";
+    button, input { font: inherit; color: inherit; border-radius: 8px; border: 1px solid var(--line); padding: 8px 14px; }
+    button { background: var(--surface); cursor: pointer; white-space: nowrap; }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: .5; cursor: default; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+    input { background: var(--surface); min-width: 0; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-      const params = new URLSearchParams({thread_id: threadId, message});
-      const source = new EventSource("/chat/stream?" + params);
+    .bubble { max-width: 85%; padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .user { align-self: flex-end; background: var(--accent); color: var(--on-accent); }
+    .agent { align-self: flex-start; background: var(--surface); border: 1px solid var(--line); }
+    .note { align-self: flex-start; color: var(--muted); font-size: .875rem; }
+    .error { color: var(--bad); }
+
+    #approval { background: var(--wait); border: 1px solid var(--wait-line); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+    #approval h2 { font-size: 1rem; margin: 0 0 8px; }
+    .request { margin-bottom: 12px; }
+    .request h3 { font-size: .95rem; margin: 0 0 4px; }
+    .request dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 0; }
+    .request dt { color: var(--muted); }
+    .request dd { margin: 0; overflow-wrap: anywhere; }
+    .decide { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    #approver { width: 5.5em; padding-inline: 10px; }
+    #approval-error { margin: 8px 0 0; }
+
+    #examples { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    #examples button { font-size: .875rem; padding: 6px 12px; }
+    #chat { display: flex; gap: 8px; }
+    #message { flex: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Example Corp HR assistant</h1>
+    <button id="new-chat" type="button">New chat</button>
+  </header>
+
+  <main id="output" aria-live="polite"></main>
+
+  <footer>
+    <section id="approval" aria-labelledby="approval-title" hidden>
+      <h2 id="approval-title">Waiting for the manager's approval</h2>
+      <div id="requests"></div>
+      <div class="decide">
+        <label for="approver">Approver ID</label>
+        <input id="approver" autocomplete="off">
+        <button id="approve" class="primary" type="button">Approve</button>
+        <button id="reject" type="button">Reject</button>
+      </div>
+      <p id="approval-error" class="error" role="alert" hidden></p>
+    </section>
+    <div id="examples" role="group" aria-label="Example questions"></div>
+    <form id="chat">
+      <input id="message" aria-label="Message" placeholder="Ask about leave, expenses or remote work" maxlength="4000" dir="auto" autocomplete="off" required>
+      <button id="send" class="primary">Send</button>
+    </form>
+  </footer>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const output = $("output"), input = $("message"), send = $("send"), examples = $("examples"), newChat = $("new-chat");
+    const approval = $("approval"), approver = $("approver"), approve = $("approve"), reject = $("reject");
+    const approvalError = $("approval-error");
+
+    let threadId, source, bubble;
+    let busy = false, pending = false;
+
+    // What the employee sees instead of tool and field names
+    const REQUESTS = {
+      submit_leave: "Annual leave", submit_expense: "Expense claim", submit_sick_leave: "Sick leave",
+      submit_hourly_excuse: "Hourly excuse", request_hr_letter: "HR letter",
+    };
+    const FIELDS = {
+      employee_id: "Employee", start_date: "Starts", working_days: "Working days", amount_egp: "Amount",
+      category: "Category", description: "Description", expense_date: "Spent on", has_receipt: "Receipt",
+      attendees: "People",
+    };
+    const TOOL_NOTES = {
+      search_policies: "Searched the policies", get_employee: "Looked up the employee",
+      submit_leave: "Processed the leave request", submit_expense: "Processed the expense claim",
+    };
+
+    function readable(name) {
+      const text = name.replaceAll("_", " ");
+      return text.charAt(0).toUpperCase() + text.slice(1);
+    }
+
+    function fieldValue(name, value) {
+      if (typeof value === "boolean") return value ? "Yes" : "No";
+      if (name === "amount_egp" && Number.isFinite(Number(value))) return Number(value).toLocaleString("en") + " EGP";
+      if (name === "category") return readable(String(value));
+      return typeof value === "object" ? JSON.stringify(value) : String(value);
+    }
+
+    // Always textContent, never innerHTML: messages and tool arguments are untrusted text
+    function element(tag, text, className) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    function add(text, className) {
+      const node = element("div", text, className);
+      node.dir = "auto";
+      output.append(node);
+      output.scrollTop = output.scrollHeight;
+      return node;
+    }
+
+    function addToAnswer(content) {
+      // Some providers stream a list of blocks instead of plain text
+      const text = Array.isArray(content) ? content.map((block) => block.text ?? "").join("") : content;
+      if (!text) return;
+      bubble ??= add("", "bubble agent");
+      bubble.textContent += text;
+      output.scrollTop = output.scrollHeight;
+    }
+
+    function refresh() {
+      send.disabled = busy || pending;
+      approve.disabled = reject.disabled = busy;
+      approval.hidden = !pending;
+      examples.hidden = pending;
+      for (const button of examples.children) button.disabled = busy;
+    }
+
+    function showApproval({action_requests: actions}) {
+      $("requests").replaceChildren(...actions.map((action) => {
+        const card = element("div", "", "request");
+        const list = document.createElement("dl");
+        for (const [name, value] of Object.entries(action.args)) {
+          if (value === null) continue;
+          list.append(element("dt", FIELDS[name] ?? readable(name)), element("dd", fieldValue(name, value)));
+        }
+        card.append(element("h3", REQUESTS[action.name] ?? readable(action.name)), list);
+        return card;
+      }));
+      approver.value = "";
+      approvalError.hidden = true;
+      pending = true;
+      refresh();
+      output.scrollTop = output.scrollHeight;
+    }
+
+    function ask(message) {
+      if (busy || pending) return;
+      busy = true;
+      bubble = null;
+      add(message, "bubble user");
+      const thinking = add("Thinking…", "note");
+      let answered = false;
+      refresh();
+
+      const finish = () => {
+        source.close();
+        thinking.remove();
+        busy = false;
+        refresh();
+      };
+      source = new EventSource("/chat/stream?" + new URLSearchParams({thread_id: threadId, message}));
       source.onmessage = (event) => {
-        output.textContent += JSON.parse(event.data);
+        thinking.remove();
+        answered = true;
+        addToAnswer(JSON.parse(event.data));
       };
       source.addEventListener("tool", (event) => {
-        output.textContent += "\n[tool: " + JSON.parse(event.data) + "]\n";
+        const name = JSON.parse(event.data);
+        bubble = null;
+        add(TOOL_NOTES[name] ?? "Used " + readable(name), "note");
+        output.append(thinking);
       });
-      source.addEventListener("approval", (event) => showApproval(JSON.parse(event.data)));
+      source.addEventListener("approval", (event) => {
+        answered = true;
+        add("This request needs the manager's approval.", "note");
+        showApproval(JSON.parse(event.data));
+      });
       source.addEventListener("blocked", (event) => {
-        output.textContent += "\n[blocked: " + JSON.parse(event.data) + "]\n";
+        answered = true;
+        add(JSON.parse(event.data), "note error");
       });
       source.addEventListener("end", () => {
-        source.close();
-        send.disabled = pending;
+        finish();
+        if (!answered) add("The assistant didn't answer. Try again.", "note error");
       });
       source.onerror = () => {
-        source.close();
-        output.textContent += "\n[Chat connection closed unexpectedly.]\n";
-        send.disabled = pending;
+        finish();
+        add("The connection closed unexpectedly. Check that the server and the model are running.", "note error");
       };
-    });
+    }
+
+    function showApprovalError(text) {
+      approvalError.textContent = text;
+      approvalError.hidden = false;
+    }
 
     async function decide(decision) {
       const approver_id = approver.value.trim();
       if (!approver_id) {
+        showApprovalError("Enter the approver ID first.");
         approver.focus();
         return;
       }
-      approve.disabled = reject.disabled = true;
+      busy = newChat.disabled = true;
+      approvalError.hidden = true;
+      refresh();
       try {
         const response = await fetch("/threads/" + threadId + "/approval", {
           method: "POST",
@@ -87,27 +241,72 @@
         });
         if (!response.ok) {
           const {detail} = await response.json().catch(() => ({}));
-          const reason = typeof detail === "string" ? detail : "HTTP " + response.status;
-          output.textContent += "\n[Could not record the decision: " + reason + "]\n";
-          if (response.status !== 409) return;
+          const reason = typeof detail === "string" ? detail : "Could not record the decision (HTTP " + response.status + ").";
+          if (response.status !== 409) {
+            showApprovalError(reason);
+            return;
+          }
+          pending = false;   // already decided somewhere else
+          add(reason, "note error");
+          return;
         }
+        const result = await response.json();
         pending = false;
-        approval.hidden = true;
-        send.disabled = false;
-        if (response.ok) {
-          const result = await response.json();
-          if (result.status === "pending_approval") showApproval(result.approval);
-          else output.textContent += "\nAgent: " + result.answer + "\n";
-        }
+        add((decision === "approve" ? "Approved by " : "Rejected by ") + approver_id.toUpperCase(), "note");
+        bubble = null;
+        if (result.status === "pending_approval") showApproval(result.approval);
+        else addToAnswer(result.answer);
       } catch {
-        output.textContent += "\n[Could not connect to the approval API.]\n";
+        showApprovalError("Could not reach the server. Try again.");
       } finally {
-        approve.disabled = reject.disabled = false;
+        busy = newChat.disabled = false;
+        refresh();
       }
     }
 
+    function startChat() {
+      source?.close();
+      threadId = crypto.randomUUID();
+      busy = pending = false;
+      output.replaceChildren();
+      add("Hello! Ask me about HR policies, or file a leave request or an expense claim.", "bubble agent");
+      refresh();
+      input.focus();
+    }
+
+    // Exact dates, because small models get "in 10 days" wrong
+    function day(offset) {
+      const date = new Date();
+      date.setDate(date.getDate() + offset);
+      return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+    }
+
+    const EXAMPLES = [
+      ["Internet bill", () => "Is my internet bill reimbursed?"],
+      ["3 days of leave", () => `I am E100. I want 3 working days of annual leave starting ${day(10)}.`],
+      ["8 days of leave", () => `I am E102. I want 8 working days of annual leave starting ${day(10)}.`],
+      ["Remote work", () => "I am E101. Can I work remotely 2 days a week?"],
+      ["2,500 EGP course", () => `I am E100. Submit a training expense of 2,500 EGP for a course I took on ${day(-1)}. I have the receipt.`],
+      ["Meal over the limit", () => `I am E100. Submit 1,000 EGP for a client meal for 1 person on ${day(-1)}. I have the receipt.`],
+    ];
+    for (const [label, question] of EXAMPLES) {
+      const button = element("button", label);
+      button.type = "button";
+      button.addEventListener("click", () => ask(question()));
+      examples.append(button);
+    }
+
+    $("chat").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const message = input.value.trim();
+      if (!message || busy || pending) return;
+      input.value = "";
+      ask(message);
+    });
     approve.addEventListener("click", () => decide("approve"));
     reject.addEventListener("click", () => decide("reject"));
+    newChat.addEventListener("click", startChat);
+    startChat();
   </script>
 </body>
 </html>
